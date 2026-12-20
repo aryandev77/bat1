@@ -10,7 +10,10 @@ const CREATOR = [
   "Aryan also created VAANI, an AI-powered language and culture bridge that translates real conversations while preserving tone, emotion and cultural context — the parts that ordinary translators flatten.",
   "He works alone, ships fast, and treats every product as a craft. BAT and VAANI are the first two; more are on the way.",
 ];
-const goHome = () => { if (!/^#\/u\//.test(location.hash)) goHome(); };
+const goHome = () => {
+  if (!/^#\/u\//.test(location.hash) && location.hash !== "#/") { location.hash = "#/"; return; }
+  route();
+};
 
 const h = (tag, attrs = {}, ...kids) => {
   const e = document.createElement(tag);
@@ -334,7 +337,7 @@ async function chatView(cid) {
     const near = !last || scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight < 160;
     const live = new Set(d.ids), first = d.ids[0] || "";
     els.forEach((v, id) => { if (id >= first && !live.has(id)) { v.el.remove(); els.delete(id); } });
-    for (const m of d.messages) { box.append(draw(m)); last = m.id; }
+    for (const m of d.messages) { if (!els.has(m.id)) box.append(draw(m)); if (m.id > last) last = m.id; }
     for (const [id, v] of Object.entries(d.edits || {})) {
       const e = els.get(id);
       if (e && e.p && e.editedAt !== v.t && v.text !== e.text) { e.editedAt = v.t; e.text = v.text; e.p.replaceChildren(...linkify(v.text)); e.ed.textContent = "edited · "; }

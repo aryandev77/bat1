@@ -1,7 +1,11 @@
 import { qrSvg } from "/qr.js";
 import { startTranslator, setLang, getLang, LANGS } from "/i18n.js";
+import { makeFeed } from "/feed.js";
+import { makeAdmin } from "/admin.js";
 const app = document.getElementById("app");
-let me = null, timer = null;
+let me = null, timer = null, halt = false;
+const cfg = { features: { feed: true, uploads: true, voice: true } };
+const setCfg = (c) => { if (c && c.features) cfg.features = { ...cfg.features, ...c.features }; };
 const applyTheme = () => { document.documentElement.dataset.theme = localStorage.getItem("bat.theme") || "default"; };
 applyTheme();
 const CREATOR = [
@@ -10,10 +14,7 @@ const CREATOR = [
   "Aryan also created VAANI, an AI-powered language and culture bridge that translates real conversations while preserving tone, emotion and cultural context — the parts that ordinary translators flatten.",
   "He works alone, ships fast, and treats every product as a craft. BAT and VAANI are the first two; more are on the way.",
 ];
-const goHome = () => {
-  if (!/^#\/u\//.test(location.hash) && location.hash !== "#/") { location.hash = "#/"; return; }
-  route();
-};
+const goHome = () => { if (!location.hash) history.replaceState(null, "", "#/"); route(); };
 
 const h = (tag, attrs = {}, ...kids) => {
   const e = document.createElement(tag);
@@ -28,8 +29,20 @@ const h = (tag, attrs = {}, ...kids) => {
 async function api(path, method = "GET", body) {
   const r = await fetch("/api/" + path, { method, headers: { "content-type": "application/json", "x-bat": "1" }, body: body ? JSON.stringify(body) : undefined });
   const d = await r.json().catch(() => ({}));
-  if (!r.ok) throw new Error(d.error || "Something went wrong.");
+  if (!r.ok) {
+    if (d.maintenance) { halt = true; haltView("maintenance", d.error); }
+    else if (d.suspended) { halt = true; haltView("suspended", d.error); }
+    throw new Error(d.error || "Something went wrong.");
+  }
   return d;
+}
+function haltView(kind, msg) {
+  const out = kind === "suspended";
+  view(darkMain(h("div", { class: "auth lockbox" }, h("div", { class: "lockic" }, icon(out ? "shield" : "gear")),
+    h("h1", {}, out ? "Account suspended" : "Back soon"), h("p", { class: "note" }, msg || ""),
+    h("button", { class: "btn", onclick: () => location.reload() }, "Try again"),
+    out ? h("button", { class: "btn ghost", onclick: async () => { await fetch("/api/logout", { method: "POST", headers: { "x-bat": "1" } }); location.reload(); } }, "Log out")
+      : h("p", { class: "mid-link" }, h("button", { class: "link", onclick: () => { halt = false; me = null; authView("login"); } }, "Admin log in")))));
 }
 
 const ICON = {
@@ -65,6 +78,16 @@ const ICON = {
   book: '<path d="M4 5a2 2 0 012-2h13v16H6a2 2 0 00-2 2z"/><path d="M4 19V5"/>',
   pen: '<path d="M4 20l1-4L16 5l3 3L8 19z"/><path d="M14 7l3 3"/>',
   camera: '<rect x="3" y="7" width="18" height="13" rx="2"/><circle cx="12" cy="13" r="3.5"/>',
+  heart: '<path d="M12 20s-7-4.4-7-10a4 4 0 017-2.5A4 4 0 0119 10c0 5.6-7 10-7 10z"/>',
+  comment: '<path d="M21 12a8 8 0 01-11.5 7.2L4 20l1-4.5A8 8 0 1121 12z"/>',
+  share: '<path d="M4 12v7h16v-7M12 3v12M8 7l4-4 4 4"/>',
+  plus: '<path d="M12 5v14M5 12h14"/>',
+  image: '<rect x="3" y="4" width="18" height="16" rx="2"/><circle cx="9" cy="10" r="1.5"/><path d="M21 16l-5-5-8 8"/>',
+  refresh: '<path d="M20 12a8 8 0 11-2.4-5.7M20 4v5h-5"/>',
+  flag: '<path d="M5 21V4h11l-1.5 4L16 12H5"/>',
+  more: '<circle cx="5" cy="12" r="1.5"/><circle cx="12" cy="12" r="1.5"/><circle cx="19" cy="12" r="1.5"/>',
+  users: '<circle cx="9" cy="8" r="3.5"/><path d="M2 20c.8-3.5 3.5-5 7-5s6.2 1.5 7 5M16 5a3.5 3.5 0 010 7M18 15c2 .6 3.4 2 4 5"/>',
+  ticket: '<path d="M3 9V6h18v3a3 3 0 000 6v3H3v-3a3 3 0 000-6zM13 6v12"/>',
 };
 const icon = (n) => {
   const s = document.createElementNS("http://www.w3.org/2000/svg", "svg");
@@ -90,7 +113,8 @@ const view = (...n) => { clearInterval(timer); app.replaceChildren(...n); };
 const bar = (...kids) => h("header", { class: "bar" }, ...kids);
 const main = (...kids) => h("main", { class: "body" }, ...kids);
 const back = (href) => h("a", { class: "ibtn", href, "aria-label": "Back" }, icon("back"));
-const nav = (on) => h("nav", { class: "nav" }, ...[["chat", "Chats", "#/"], ["search", "Search", "#/search"], ["note", "Notes", "#/notes"], ["gear", "Settings", "#/settings"]]
+const nav = (on) => h("nav", { class: "nav" }, ...[["chat", "Chats", "#/"], ["search", "Search", "#/search"], ["image", "Feed", "#/feed"], ["note", "Notes", "#/notes"], ["gear", "Settings", "#/settings"]]
+  .filter((t) => t[2] !== "#/feed" || cfg.features.feed !== false)
   .map(([i, t, href]) => h("a", { href, class: on === href ? "on" : "" }, icon(i), h("span", {}, t))));
 const field = (ic, ph, type = "text", ac = "off") => {
   const i = h("input", { placeholder: ph, "aria-label": ph, type, autocomplete: ac, autocapitalize: "none", spellcheck: "false" });
@@ -141,14 +165,17 @@ function splash() {
   s.onclick = done; setTimeout(done, 1800);
 }
 
-function authView(mode = "login") {
+async function authView(mode = "login") {
+  let conf = null;
+  if (mode === "register") { try { conf = await api("config"); } catch { /* sign up still works without it */ } }
   const err = h("p", { class: "err" });
   const u = field("user", "ID (username)", "text", "username");
   const nm = field("user", "Name (optional)");
   const p = field("lock", mode === "forgot" ? "New password" : "Password", "password", mode === "login" ? "current-password" : "new-password");
   const p2 = field("lock", "Confirm password", "password", "new-password");
   const code = field("lock", "4-digit recovery code"); code.i.inputMode = "numeric"; code.i.maxLength = 4;
-  const fields = { login: [u, p], register: [u, nm, p, p2], forgot: [u, code, p] }[mode];
+  const inv = field("lock", "Invite code", "text", "off");
+  const fields = { login: [u, p], register: [u, nm, p, p2, ...(conf && conf.signup === "invite" ? [inv] : [])], forgot: [u, code, p] }[mode];
   const link = (t, m) => h("button", { type: "button", class: "link", onclick: () => authView(m) }, t);
   const form = h("form", {}, ...fields.map((f) => f.w), err, h("button", { class: "btn pillw" }, { login: "Log In", register: "Register", forgot: "Reset password" }[mode]));
   form.onsubmit = async (e) => {
@@ -156,7 +183,7 @@ function authView(mode = "login") {
     try {
       if (mode === "register" && p.i.value !== p2.i.value) throw new Error("Passwords do not match.");
       const body = { username: u.i.value.trim().replace(/^@/, ""), password: p.i.value };
-      if (mode === "register") body.name = nm.i.value.trim();
+      if (mode === "register") { body.name = nm.i.value.trim(); if (conf && conf.signup === "invite") body.invite = inv.i.value.trim(); }
       if (mode === "forgot") body.code = code.i.value.trim();
       const r = await api({ login: "login", register: "signup", forgot: "reset" }[mode], "POST", body);
       me = await api("me");
@@ -183,16 +210,20 @@ function recoveryView(pin) {
 
 async function chatsView(archived = false) {
   const list = h("div");
+  const badge = h("i", { class: "badge", hidden: "" });
+  const bell = h("a", { class: "ibtn bell", href: "#/news", "aria-label": "Announcements" }, icon("bell"), badge);
+  const paintBell = (n) => { badge.hidden = !n; badge.textContent = String(n); };
   const row = (c) => h("a", { class: "row", href: "#/c/" + c.cid }, pic(c.with),
     h("div", { class: "mid" }, h("b", { "data-u": "" }, c.with.name || c.with.username), h("span", c.preview && !c.locked ? { "data-u": "" } : {}, c.preview || "No messages yet")),
     h("div", { class: "end" }, h("time", {}, c.preview ? stamp(c.at) : ""), c.unread ? h("i", { class: "badge" }, String(c.unread)) : c.locked ? icon("lock") : c.pinned ? icon("pin") : null));
   const load = async () => {
-    const { chats } = await api("chats");
+    const { chats, unread, cfg: c2 } = await api("chats");
+    setCfg(c2); paintBell(unread || 0);
     const rows = chats.filter((c) => !!c.archived === archived).map(row), arch = chats.filter((c) => c.archived);
     if (!archived && arch.length) rows.unshift(h("a", { class: "row", href: "#/archived" }, icon("archive"), h("div", { class: "mid" }, h("b", {}, "Archived"), h("span", {}, arch.length + (arch.length === 1 ? " chat" : " chats")))));
     list.replaceChildren(...(rows.length ? rows : [h("p", { class: "empty" }, archived ? "No archived chats." : "No chats yet. Search an ID to start.")]));
   };
-  view(archived ? bar(back("#/"), h("b", {}, "Archived"), h("span")) : bar(h("span", { class: "word" }, "BAT"), h("a", { class: "ibtn", href: "#/search", "aria-label": "Search" }, icon("search"))), main(list), nav("#/"));
+  view(archived ? bar(back("#/"), h("b", {}, "Archived"), h("span")) : bar(h("span", { class: "word" }, "BAT"), h("div", { class: "hbtns" }, bell, h("a", { class: "ibtn", href: "#/search", "aria-label": "Search" }, icon("search")))), main(list), nav("#/"));
   await load();
   timer = setInterval(() => !document.hidden && load().catch(() => {}), 8000);
 }
@@ -281,7 +312,7 @@ async function chatView(cid) {
   const paintPin = (p) => {
     pinbar.hidden = !p;
     if (!p) return;
-    pinbar.replaceChildren(icon("pin"), h("div", { class: "mid" }, h("b", {}, "Pinned message"), h("span", { "data-u": "" }, p.text || (p.kind === "photo" ? "Photo" : p.kind === "voice" ? "Voice message" : "File"))));
+    pinbar.replaceChildren(icon("pin"), h("div", { class: "mid" }, h("b", {}, "Pinned message"), h("span", { "data-u": "" }, p.text || (p.kind === "photo" ? "Photo" : p.kind === "voice" ? "Voice message" : p.kind === "post" ? "Shared post" : "File"))));
     pinbar.onclick = () => { const e = els.get(p.id); if (e) e.el.scrollIntoView({ block: "center" }); };
   };
   const text = h("textarea", { rows: "1", placeholder: "Type a message", "aria-label": "Message" });
@@ -319,7 +350,7 @@ async function chatView(cid) {
   const draw = (m) => {
     const mine = m.from === me.id, url = `/api/media/${cid}/${m.id}`;
     const p = m.kind === "text" ? h("p", {}, ...linkify(m.text)) : null;
-    const body = p || (m.kind === "photo" ? h("a", { href: url, target: "_blank", rel: "noopener" }, h("img", { src: url, alt: "Photo", loading: "lazy" }))
+    const body = p || (m.kind === "post" ? feedKit.postCard(m) : m.kind === "photo" ? h("a", { href: url, target: "_blank", rel: "noopener" }, h("img", { src: url, alt: "Photo", loading: "lazy" }))
       : m.kind === "voice" ? h("audio", { controls: "", src: url, preload: "none" })
       : h("a", { class: "file", href: url, download: m.name }, icon("doc"), h("div", {}, h("b", {}, m.name), h("small", {}, size(m.size)))));
     const ent = { at: m.at, text: m.text || "", editedAt: 0, p, ed: h("span", {}, m.edited ? "edited · " : ""), tick: mine ? h("span", {}) : null };
@@ -406,7 +437,7 @@ async function chatView(cid) {
   const avBtn = h("button", { class: "hav", "aria-label": "Open profile", onclick: () => { if (meta.peer) location.hash = "#/u/" + meta.peer.id; } }, avatar);
   view(bar(back("#/"), h("div", { class: "who", onclick: chatMenu }, title, sub), avBtn), pinbar, scroller, banner,
     h("div", { class: "composer" }, h("div", { class: "in" },
-      h("button", { class: "ibtn", "aria-label": "Attach", onclick: () => file.click() }, icon("clip")), file, text, mic,
+      cfg.features.uploads === false ? null : h("button", { class: "ibtn", "aria-label": "Attach", onclick: () => file.click() }, icon("clip")), file, text, cfg.features.voice === false ? null : mic,
       h("button", { class: "ibtn", "aria-label": "Send", onclick: sendText }, icon("send")))));
   await pull();
   timer = setInterval(() => !document.hidden && pull().catch(() => {}), 3000);
@@ -551,12 +582,12 @@ async function noteEdit(id) {
 
 const PAGES = {
   "privacy-security": ["Privacy & Security", ["Messages and files are stored on the BAT server so you can read them on any device you sign in from.", "BAT does not use end-to-end encryption. Aryan Pal runs BAT for his friends and has promised not to read anyone's chats.", "Passwords and recovery codes are stored hashed, never as plain text.", "Only the two people in a chat can open it through the app."]],
-  notifications: ["Notifications", ["BAT does not send push notifications.", "New messages show up while the app is open."]],
+  notifications: ["Notifications", ["BAT does not send push notifications.", "New messages show up while the app is open.", "Announcements and messages from the BAT team appear under the bell icon."]],
   appearance: ["Appearance", ["BAT uses a dark theme everywhere."]],
   storage: ["Data & Storage", ["Photos, files and voice messages are saved on the server.", "Each file can be up to 5 MB.", "Deleting a message also deletes its file.", "Deleting your account deletes your chats."]],
   help: ["Help & Support", ["Forgot your password? On the login screen tap Forgot Password, then enter your username, your 4-digit recovery code and a new password.", "After 5 wrong codes the reset is locked for an hour.", "If you lost both your password and your code, the account cannot be recovered.", "For anything else, contact Aryan Pal."]],
-  about: ["About BAT", ["BAT stands for Black Anonymous Telegram.", "It is a private messenger for a small circle of people: find a username, chat, and share photos, files and voice messages.", "Version 1.0"]],
-  policy: ["Privacy policy", ["BAT is a private app for invited people.", "What we store: your username, a hashed password, a hashed recovery code, an optional bio, your chats with their messages and files, and the time each message was sent.", "What we do not collect: email, phone number, contacts, location, ads or analytics.", "We use one session cookie to keep you signed in.", "BAT does not use end-to-end encryption, and messages are stored on BAT's server. Aryan Pal, who runs BAT, has promised not to read them.", "You can delete any of your messages, and you can delete your account in Settings, which removes your chats."]],
+  about: ["About BAT", ["BAT stands for Black Anonymous Telegram.", "It is a private messenger for a small circle of people: find a username, chat, and share photos, files and voice messages.", "Version 1.1"]],
+  policy: ["Privacy policy", ["BAT is a private app for invited people.", "What we store: your username, a hashed password, a hashed recovery code, an optional bio, your chats with their messages and files, and the time each message was sent.", "What we do not collect: email, phone number, contacts, location, ads or analytics.", "We use one session cookie to keep you signed in.", "BAT does not use end-to-end encryption, and messages are stored on BAT's server. Aryan Pal, who runs BAT, has promised not to read them.", "You can delete any of your messages, and you can delete your account in Settings, which removes your chats and posts.", "Photos you post on the Feed can be seen by everyone on BAT. Posts set to last 24 hours are deleted when the time is up."]],
   terms: ["Terms", ["Use BAT respectfully.", "Do not use it for anything illegal or to harass others.", "The creator can remove accounts that break these rules.", "BAT is provided as it is, with no guarantees."]],
 };
 function pageView(slug) {
@@ -698,11 +729,13 @@ async function settingsView() {
     menuItem("globe", "Language", LANGS[getLang()], "#/p/language"),
     menuItem("bell", "Notifications", "Message alerts", "#/p/notifications"),
     menuItem("box", "Data & Storage", "Photos, files and voice you shared or received", "#/p/storage"),
+    ...(m.admin ? [groupLabel("Admin"), menuItem("shield", "Admin panel", "Announcements, users, invites, settings", "#/admin")] : []),
     groupLabel("Support"),
+    menuItem("bell", "Announcements", "News from the BAT team", "#/news"),
     menuItem("help", "Help & feedback", "Policy, terms, help, feedback", "#/help"),
     menuItem("info", "About BAT", "", "#/p/about"),
     menuItem("user", "About the creator", "", "#/p/creator"),
-    h("div", { class: "pad" }, h("button", { class: "btn ghost", onclick: async () => { await api("logout", "POST"); me = null; route(); } }, "Log out"))),
+    h("div", { class: "pad" }, h("button", { class: "btn ghost", onclick: async () => { await api("logout", "POST"); me = null; location.hash = "#/"; route(); } }, "Log out"))),
     nav("#/settings"));
 }
 
@@ -726,6 +759,15 @@ async function route() {
     if (!me) return authView("login");
     const loc = location.hash, c = /^#\/c\/([a-f0-9]+)$/.exec(loc), pg = /^#\/p\/([a-z-]+)$/.exec(loc);
     const up = /^#\/u\/([a-f0-9]+)$/.exec(loc), nb = /^#\/notes\/browse\/(\d+)$/.exec(loc), ne = /^#\/n\/([a-f0-9]{12}|new)$/.exec(loc);
+    const pp = /^#\/post\/(\d{14}-[a-f0-9]{6})$/.exec(loc);
+    if (pp) return await feedKit.postView(pp[1]);
+    if (loc === "#/feed") return await feedKit.feedView();
+    if (loc === "#/newpost") return feedKit.newPostView();
+    if (loc === "#/news") return await adminKit.newsView();
+    if (loc.startsWith("#/admin")) {
+      if (!me.admin) { location.hash = "#/"; return; }
+      return await adminKit.route(loc);
+    }
     if (up) return await profileView(up[1]);
     if (loc === "#/edit") return await editView();
     if (loc === "#/notes") return await notesView();
@@ -745,14 +787,19 @@ async function route() {
     if (loc === "#/account") return accountView();
     return await chatsView();
   } catch (e) {
+    if (halt) return;
     if (/Sign in/.test(e.message)) { me = null; authView("login"); }
     else view(main(h("div", { class: "auth" }, h("p", { class: "err" }, "Something went wrong: " + e.message), h("button", { class: "btn", onclick: () => location.reload() }, "Reload"))));
   }
 }
+
+const kit = { h, api, icon, view, bar, main, back, nav, pic, stamp, time, popup, sheet, shrink, field, menuItem, groupLabel, me: () => me, cfg: () => cfg };
+const feedKit = makeFeed(kit), adminKit = makeAdmin(kit);
 
 splash();
 startTranslator(app);
 window.addEventListener("hashchange", route);
 const ping = () => { if (me && !me.hideActive && !document.hidden) api("ping", "POST", {}).catch(() => {}); };
 setInterval(ping, 25000);
-api("me").then((u) => (me = u)).catch(() => {}).finally(() => { ping(); route(); });
+api("config").then(setCfg).catch(() => {});
+api("me").then((u) => (me = u)).catch(() => {}).finally(() => { if (halt) return; ping(); route(); });

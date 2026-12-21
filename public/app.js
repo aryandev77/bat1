@@ -155,19 +155,13 @@ const menuItem = (ic, t, sub, href) => h("a", { class: "item", href }, icon(ic),
 function splash() {
   if (sessionStorage.getItem("bat.s")) return;
   sessionStorage.setItem("bat.s", "1");
-  const s = h("div");
-  s.style.cssText = "position:fixed;inset:0;z-index:99;background:#000;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:1.4rem;color:#ececec;transition:opacity .5s";
-  const l = logo(); l.style.width = "min(50vw,220px)";
-  const w = h("div", {}, "BAT");
-  w.style.cssText = "font:700 1.8rem system-ui,sans-serif;letter-spacing:.6em;margin-right:-.6em";
-  s.append(l, w); document.body.append(s);
-  const done = () => { s.style.opacity = "0"; setTimeout(() => s.remove(), 550); };
-  s.onclick = done; setTimeout(done, 1800);
+  const s = h("div", { class: "splash" }, h("div", { class: "emblem shine once" }, h("img", { src: "/logo.webp", alt: "BAT" })));
+  document.body.append(s);
+  const done = () => { s.classList.add("out"); setTimeout(() => s.remove(), 550); };
+  s.onclick = done; setTimeout(done, 2400);
 }
 
-async function authView(mode = "login") {
-  let conf = null;
-  if (mode === "register") { try { conf = await api("config"); } catch { /* sign up still works without it */ } }
+function authView(mode = "login") {
   const err = h("p", { class: "err" });
   const u = field("user", "ID (username)", "text", "username");
   const nm = field("user", "Name (optional)");
@@ -175,7 +169,7 @@ async function authView(mode = "login") {
   const p2 = field("lock", "Confirm password", "password", "new-password");
   const code = field("lock", "4-digit recovery code"); code.i.inputMode = "numeric"; code.i.maxLength = 4;
   const inv = field("lock", "Invite code", "text", "off");
-  const fields = { login: [u, p], register: [u, nm, p, p2, ...(conf && conf.signup === "invite" ? [inv] : [])], forgot: [u, code, p] }[mode];
+  const fields = { login: [u, p], register: [u, nm, p, p2], forgot: [u, code, p] }[mode];
   const link = (t, m) => h("button", { type: "button", class: "link", onclick: () => authView(m) }, t);
   const form = h("form", {}, ...fields.map((f) => f.w), err, h("button", { class: "btn pillw" }, { login: "Log In", register: "Register", forgot: "Reset password" }[mode]));
   form.onsubmit = async (e) => {
@@ -183,7 +177,7 @@ async function authView(mode = "login") {
     try {
       if (mode === "register" && p.i.value !== p2.i.value) throw new Error("Passwords do not match.");
       const body = { username: u.i.value.trim().replace(/^@/, ""), password: p.i.value };
-      if (mode === "register") { body.name = nm.i.value.trim(); if (conf && conf.signup === "invite") body.invite = inv.i.value.trim(); }
+      if (mode === "register") { body.name = nm.i.value.trim(); if (inv.i.value.trim()) body.invite = inv.i.value.trim(); }
       if (mode === "forgot") body.code = code.i.value.trim();
       const r = await api({ login: "login", register: "signup", forgot: "reset" }[mode], "POST", body);
       me = await api("me");
@@ -191,18 +185,21 @@ async function authView(mode = "login") {
       goHome();
     } catch (x) { err.textContent = x.message; }
   };
-  const hero = h("div", { class: "hero" }, h("i", { class: "ray r1" }), h("i", { class: "ray r2" }), h("i", { class: "ray r3" }), h("div", { class: "tile" }, logo()));
+  if (mode === "register") api("config").then((c) => { if (c.signup === "invite") form.insertBefore(inv.w, err); }).catch(() => {});
+  const hero = h("div", { class: "hero" }, h("i", { class: "glow g1" }), h("i", { class: "glow g2" }),
+    h("div", { class: "emblem shine loop" }, h("img", { src: "/logo.webp", alt: "BAT" })));
+  const lfoot = h("div", { class: "lfoot" }, h("img", { src: "/logo-sm.webp", alt: "" }), h("span", {}, "\u00a9 " + new Date().getFullYear() + " NORTH LABS"));
   const foot = mode === "login"
     ? [h("p", { class: "mid-link" }, link("Create new account", "register")), h("p", { class: "mid-link" }, link("Forgot password?", "forgot"))]
     : [h("p", { class: "mid-link" }, link(mode === "register" ? "I already have an account" : "Back to log in", "login"))];
   view(darkMain(h("div", { class: "welcome" }, hero,
     h("h1", {}, { login: "Welcome to BAT", register: "Create your account", forgot: "Reset your password" }[mode]),
     h("p", { class: "sub" }, { login: "Sign in to chat with your circle", register: "Pick an ID. Friends find you by it.", forgot: "Enter your ID and your 4-digit code" }[mode]),
-    h("div", { class: "wform" }, form, ...foot))));
+    h("div", { class: "wform" }, form, ...foot), lfoot)));
 }
 
 function recoveryView(pin) {
-  view(darkMain(h("div", { class: "auth" }, h("div", { class: "word big" }, "BAT"), h("h1", {}, "Your recovery code"),
+  view(darkMain(h("div", { class: "auth" }, h("img", { class: "authlogo", src: "/logo.webp", alt: "BAT" }), h("h1", {}, "Your recovery code"),
     h("div", { class: "pin" }, pin),
     h("p", { class: "note" }, "If you forget your password, this code gets you back in. Write it down now. It is shown only once."),
     h("button", { class: "btn", onclick: () => { location.hash = "#/"; route(); } }, "I wrote it down"))));
@@ -223,7 +220,7 @@ async function chatsView(archived = false) {
     if (!archived && arch.length) rows.unshift(h("a", { class: "row", href: "#/archived" }, icon("archive"), h("div", { class: "mid" }, h("b", {}, "Archived"), h("span", {}, arch.length + (arch.length === 1 ? " chat" : " chats")))));
     list.replaceChildren(...(rows.length ? rows : [h("p", { class: "empty" }, archived ? "No archived chats." : "No chats yet. Search an ID to start.")]));
   };
-  view(archived ? bar(back("#/"), h("b", {}, "Archived"), h("span")) : bar(h("span", { class: "word" }, "BAT"), h("div", { class: "hbtns" }, bell, h("a", { class: "ibtn", href: "#/search", "aria-label": "Search" }, icon("search")))), main(list), nav("#/"));
+  view(archived ? bar(back("#/"), h("b", {}, "Archived"), h("span")) : bar(h("img", { class: "hlogo", src: "/logo-sm.webp", alt: "BAT" }), h("div", { class: "hbtns" }, bell, h("a", { class: "ibtn", href: "#/search", "aria-label": "Search" }, icon("search")))), main(list), nav("#/"));
   await load();
   timer = setInterval(() => !document.hidden && load().catch(() => {}), 8000);
 }

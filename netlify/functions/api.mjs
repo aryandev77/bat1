@@ -11,7 +11,7 @@ const bad = (m, s = 400) => json({ error: m }, s);
 const sha = (s) => createHash("sha256").update(s).digest("hex");
 const rid = (n = 8) => randomBytes(n).toString("hex");
 const cookie = (v, age) => `bat_s=${v}; HttpOnly; Secure; SameSite=Lax; Path=/; Max-Age=${age}`;
-const pub = (u) => ({ id: u.id, username: u.username, name: u.name || u.username, bio: u.bio || "", av: u.av || 0, links: u.links || {}, at: u.at });
+const pub = (u) => ({ id: u.id, username: u.username, name: u.name || u.username, bio: u.bio || "", av: u.av || 0, cv: u.cv || 0, links: u.links || {}, at: u.at });
 const isAdmin = (n) => (process.env.ADMIN_CODENAMES || "").toLowerCase().split(",").map((x) => x.trim()).filter(Boolean).includes(String(n).toLowerCase());
 const newPin = () => String(randomInt(0, 10000)).padStart(4, "0");
 const newKey = () => `${String(Date.now()).padStart(14, "0")}-${rid(3)}`;
@@ -73,7 +73,9 @@ async function dropPost(id) {
   const cs = db("pcomments");
   const { blobs } = await cs.list({ prefix: id + "/" });
   await Promise.all(blobs.map((x) => cs.delete(x.key)));
-  await db("pmedia").delete(id);
+  const pm = db("pmedia");
+  await pm.delete(id);
+  for (const x of (await pm.list({ prefix: id + "/" })).blobs) await pm.delete(x.key);
   await db("posts").delete(id);
   if (p) await db("userposts").delete(`${p.by}/${id}`);
 }
@@ -88,6 +90,7 @@ async function dropUser(u) {
     }
   }
   await db("avatars").delete(u.id);
+  await db("covers").delete(u.id);
   await db("presence").delete(u.id);
   await db("names").delete(u.username.toLowerCase());
   await db("users").delete(u.id);
@@ -100,7 +103,8 @@ export default async (req) => {
   if (M !== "GET" && req.headers.get("x-bat") !== "1") return bad("Blocked.", 403);
   const upload = a === "chats" && c === "upload";
   const feedUp = a === "feed" && M === "POST" && !b;
-  const rawIn = upload || a === "avatar" || feedUp;
+  const feedImg = a === "feed" && M === "POST" && c === "image";
+  const rawIn = upload || a === "avatar" || a === "cover" || feedUp || feedImg;
   const body = M === "POST" && !rawIn ? await req.json().catch(() => ({})) : {};
 
   try {
@@ -167,7 +171,7 @@ export default async (req) => {
     if (me.suspended) return json({ error: "Your account is suspended." + (me.suspendReason ? " Reason: " + me.suspendReason : ""), suspended: true }, 403);
     if (S.maintenance && !isAdmin(me.username)) return maint();
 
-    if (a === "me" && M === "GET") return json({ id: me.id, username: me.username, name: me.name || me.username, bio: me.bio || "", av: me.av || 0, hideActive: !!me.hideActive, unameAt: me.unameAt || 0, links: me.links || {}, hasLockPin: !!me.lockPin, admin: isAdmin(me.username) });
+    if (a === "me" && M === "GET") return json({ id: me.id, username: me.username, name: me.name || me.username, bio: me.bio || "", av: me.av || 0, cv: me.cv || 0, hideActive: !!me.hideActive, unameAt: me.unameAt || 0, links: me.links || {}, hasLockPin: !!me.lockPin, admin: isAdmin(me.username) });
     if (a === "profile" && M === "POST") {
       if (typeof body.bio === "string") me.bio = body.bio.slice(0, 80);
       if (typeof body.name === "string") me.name = body.name.trim().slice(0, 30) || me.username;
@@ -288,6 +292,22 @@ export default async (req) => {
     }
     if (a === "avatar" && M === "GET") {
       const r = await db("avatars").getWithMetadata(String(b || ""), { type: "arrayBuffer" });
+      if (!r) return bad("Not found.", 404);
+      return new Response(r.data, { headers: { "content-type": r.metadata.type, "cache-control": "private, max-age=86400", "content-security-policy": "sandbox", "x-content-type-options": "nosniff" } });
+    }
+    if (a === "cover" && M === "POST") {
+      if (b === "remove") { await db("covers").delete(me.id); me.cv = 0; await db("users").setJSON(me.id, me); return json({ cv: 0 }); }
+      const type = (req.headers.get("content-type") || "").split(";")[0];
+      if (!/^image\/(jpeg|png|webp)$/.test(type)) return bad("Use a JPEG, PNG or WebP image.");
+      const buf = await req.arrayBuffer();
+      if (!buf.byteLength || buf.byteLength > 900000) return bad("That photo is too large.", 413);
+      await db("covers").set(me.id, buf, { metadata: { type } });
+      me.cv = Date.now();
+      await db("users").setJSON(me.id, me);
+      return json({ cv: me.cv });
+    }
+    if (a === "cover" && M === "GET") {
+      const r = await db("covers").getWithMetadata(String(b || ""), { type: "arrayBuffer" });
       if (!r) return bad("Not found.", 404);
       return new Response(r.data, { headers: { "content-type": r.metadata.type, "cache-control": "private, max-age=86400", "content-security-policy": "sandbox", "x-content-type-options": "nosniff" } });
     }
@@ -486,11 +506,13 @@ export default async (req) => {
     const outPost = async (p, cache) => {
       if (!cache.has(p.by)) cache.set(p.by, (await db("users").get(p.by, { type: "json" })) || null);
       const u = cache.get(p.by), likes = p.likes || [];
-      return { id: p.id, by: u ? pub(u) : { id: p.by, username: "deleted", name: "Deleted account", av: 0 }, cap: p.cap || "", at: p.at, exp: p.exp || 0, w: p.w || 0, h: p.h || 0, likes: likes.length, liked: likes.includes(me.id), cc: p.cc || 0, mine: p.by === me.id };
+      return { id: p.id, by: u ? pub(u) : { id: p.by, username: "deleted", name: "Deleted account", av: 0 }, cap: p.cap || "", at: p.at, exp: p.exp || 0, w: p.w || 0, h: p.h || 0, n: p.n || 1, ds: p.ds || (p.w ? [[p.w, p.h]] : []), likes: likes.length, liked: likes.includes(me.id), cc: p.cc || 0, mine: p.by === me.id };
     };
     if (a === "pmedia" && M === "GET") {
-      if (!PID.test(b || "") || !alive(await db("posts").get(b, { type: "json" }))) return bad("Not found.", 404);
-      const r = await db("pmedia").getWithMetadata(b, { type: "arrayBuffer" });
+      const pp = PID.test(b || "") ? await db("posts").get(b, { type: "json" }) : null;
+      const i = c === undefined ? 0 : parseInt(c, 10);
+      if (!alive(pp) || !(i >= 0 && i < (pp.n || 1))) return bad("Not found.", 404);
+      const r = await db("pmedia").getWithMetadata(i ? `${b}/${i}` : b, { type: "arrayBuffer" });
       if (!r) return bad("Not found.", 404);
       return new Response(r.data, { headers: { "content-type": r.metadata.type, "cache-control": "private, max-age=3600", "content-security-policy": "sandbox", "x-content-type-options": "nosniff" } });
     }
@@ -527,7 +549,7 @@ export default async (req) => {
       const dim = (n) => { const v = parseInt(url.searchParams.get(n), 10); return v > 0 && v <= 10000 ? v : 0; };
       const id = newKey(), now = Date.now();
       await db("pmedia").set(id, buf, { metadata: { type } });
-      await db("posts").setJSON(id, { id, by: me.id, cap: (url.searchParams.get("cap") || "").trim().slice(0, 200), at: now, exp: url.searchParams.get("life") === "24h" ? now + 864e5 : 0, w: dim("w"), h: dim("h"), likes: [], cc: 0 });
+      await db("posts").setJSON(id, { id, by: me.id, cap: (url.searchParams.get("cap") || "").trim().slice(0, 200), at: now, exp: url.searchParams.get("life") === "24h" ? now + 864e5 : 0, w: dim("w"), h: dim("h"), n: 1, ds: [[dim("w"), dim("h")]], likes: [], cc: 0 });
       await db("userposts").setJSON(`${me.id}/${id}`, { t: now });
       return json({ id });
     }
@@ -546,6 +568,21 @@ export default async (req) => {
           return { id: k.slice(b.length + 1), by: u ? pub(u) : { id: m.by, username: "deleted", name: "Deleted account", av: 0 }, text: m.text, at: m.at, canDelete: m.by === me.id || p.by === me.id || admin };
         }));
         return json({ post: await outPost(p, cache), comments: comments.filter(Boolean) });
+      }
+      if (c === "image" && M === "POST") {
+        if (p.by !== me.id) return bad("That isn't your post.", 403);
+        const n = p.n || 1;
+        if (n >= 5) return bad("A post can have up to 5 photos.");
+        const type = (req.headers.get("content-type") || "").split(";")[0];
+        if (!/^image\/(jpeg|png|webp)$/.test(type)) return bad("Photos must be JPEG, PNG or WebP.");
+        const buf = await req.arrayBuffer();
+        if (!buf.byteLength) return bad("Empty photo.");
+        if (buf.byteLength > 2_000_000) return bad("That photo is too large.", 413);
+        const dim = (k) => { const v = parseInt(url.searchParams.get(k), 10); return v > 0 && v <= 10000 ? v : 0; };
+        await db("pmedia").set(`${b}/${n}`, buf, { metadata: { type } });
+        p.n = n + 1; p.ds = [...(p.ds || [[p.w || 0, p.h || 0]]), [dim("w"), dim("h")]];
+        await db("posts").setJSON(b, p);
+        return json({ n: p.n });
       }
       if (c === "like" && M === "POST") {
         const set = new Set(p.likes || []), liked = !set.has(me.id);

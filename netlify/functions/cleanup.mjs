@@ -13,7 +13,9 @@ export default async () => {
     if (!p || !p.exp || p.exp > now) continue;
     const cs = await comments.list({ prefix: x.key + "/" });
     await Promise.all(cs.blobs.map((c) => comments.delete(c.key)));
-    await db("pmedia").delete(x.key);
+    const pm = db("pmedia");
+    await pm.delete(x.key);
+    for (const m of (await pm.list({ prefix: x.key + "/" })).blobs) await pm.delete(m.key);
     await db("userposts").delete(`${p.by}/${x.key}`);
     await posts.delete(x.key);
     removed += 1;

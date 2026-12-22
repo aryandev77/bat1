@@ -12,6 +12,36 @@ export function makeFeed(k) {
     if (p.w && p.h) i.style.aspectRatio = `${p.w} / ${p.h}`;
     return i;
   };
+  // Post screen: one photo, or a swipeable row of photos with dots.
+  const gallery = (p) => {
+    const wrap = h("div", { class: "pwrapimg" }), n = p.n || 1;
+    if (n < 2) { wrap.append(photo(p)); return wrap; }
+    const d0 = (p.ds && p.ds[0]) || [p.w, p.h], ratio = Math.min(1.4, Math.max(0.8, d0[0] && d0[1] ? d0[0] / d0[1] : 1));
+    const track = h("div", { class: "ptrack" }); track.style.aspectRatio = String(ratio);
+    const dots = h("div", { class: "pdots" });
+    for (let i = 0; i < n; i++) {
+      track.append(h("img", { src: `/api/pmedia/${p.id}${i ? "/" + i : ""}`, alt: `${p.cap || "Photo"} ${i + 1} of ${n}`, loading: i ? "lazy" : "eager" }));
+      dots.append(h("i", { class: i ? "" : "on" }));
+    }
+    track.addEventListener("scroll", () => {
+      const at = Math.round(track.scrollLeft / Math.max(1, track.clientWidth));
+      [...dots.children].forEach((d, j) => d.classList.toggle("on", j === at));
+    }, { passive: true });
+    wrap.append(track, dots);
+    return wrap;
+  };
+  // Colour the fade at the bottom of a card from the photo itself.
+  const tint = (img, host) => {
+    try {
+      const c = document.createElement("canvas"); c.width = c.height = 6;
+      const x = c.getContext("2d", { willReadFrequently: true }), sh = img.naturalHeight * 0.4;
+      x.drawImage(img, 0, img.naturalHeight - sh, img.naturalWidth, sh, 0, 0, 6, 6);
+      const d = x.getImageData(0, 0, 6, 6).data; let r = 0, g = 0, b = 0;
+      for (let i = 0; i < d.length; i += 4) { r += d[i]; g += d[i + 1]; b += d[i + 2]; }
+      const n = d.length / 4, k = 0.4;
+      host.style.setProperty("--tint", `${Math.round(r / n * k)},${Math.round(g / n * k)},${Math.round(b / n * k)}`);
+    } catch { /* keep the default dark fade */ }
+  };
   const link = (p) => `${location.origin}/#/post/${p.id}`;
 
   // The small card shown inside a chat when someone shares a post.
@@ -61,8 +91,14 @@ export function makeFeed(k) {
   async function feedView() {
     const grid = h("div", { class: "masonry" }), msg = h("p", { class: "empty", hidden: "" }), more = h("div", { class: "center pad" });
     let next = null, busy = false;
-    const card = (p) => h("div", { class: "pcard2" }, h("a", { href: "#/post/" + p.id }, photo(p)),
-      h("div", { class: "pbody2" }, author(p.by), p.cap ? h("p", { class: "pcap", "data-u": "" }, p.cap) : null, p.exp ? h("small", { class: "pexp" }, left(p.exp)) : null, actions(p)));
+    const card = (p) => {
+      const im = photo(p), c = h("div", { class: "pcard2" });
+      if (im.complete && im.naturalWidth) tint(im, c); else im.addEventListener("load", () => tint(im, c));
+      c.append(h("a", { href: "#/post/" + p.id }, im), p.exp ? h("small", { class: "pexp" }, left(p.exp)) : null,
+        p.n > 1 ? h("i", { class: "pstack" }, icon("layers"), String(p.n)) : null,
+        h("div", { class: "pfade" }, author(p.by), p.cap ? h("p", { class: "pcap", "data-u": "" }, p.cap) : null, actions(p)));
+      return c;
+    };
     const load = async (reset) => {
       if (busy) return; busy = true;
       try {
@@ -113,48 +149,62 @@ export function makeFeed(k) {
       }, "danger"]]),
     ]);
     view(bar(back("#/feed"), h("b", {}, "Post"), h("button", { class: "ibtn", "aria-label": "More", onclick: menu }, icon("more"))),
-      main(h("div", { class: "ppost" }, photo(p),
+      main(h("div", { class: "ppost" }, gallery(p),
         h("div", { class: "pbody2" }, author(p.by), p.cap ? h("p", { class: "pcap", "data-u": "" }, p.cap) : null,
-          p.exp ? h("small", { class: "pexp" }, "This post disappears · " + left(p.exp)) : null, actions(p))), list),
+          p.exp ? h("small", { class: "pexp2" }, "Disappears · " + left(p.exp)) : null, actions(p))), list),
       h("div", { class: "composer" }, h("div", { class: "in" }, ta, h("button", { class: "ibtn", "aria-label": "Send comment", onclick: send }, icon("send")))));
   }
 
   function newPostView() {
     const feedOff = k.cfg().features.feed === false;
-    const file = h("input", { type: "file", accept: "image/*", hidden: "" });
-    const prev = h("div", { class: "pprev" }), err = h("p", { class: "err" });
+    const file = h("input", { type: "file", accept: "image/*", multiple: "", hidden: "" });
+    const strip = h("div", { class: "pstrip" }), err = h("p", { class: "err" });
     const cap = h("textarea", { class: "editta", placeholder: "Add a caption (optional)", maxlength: "200", "aria-label": "Caption" });
-    let life = "forever", blob = null, dims = [0, 0];
+    let life = "forever"; const items = [];
     const seg = h("div", { class: "seg" });
     const paintSeg = () => seg.replaceChildren(...[["forever", "Keep it"], ["24h", "Disappear in 24 hours"]].map(([v, t]) =>
       h("button", { class: life === v ? "on" : "", onclick: () => { life = v; paintSeg(); } }, t)));
     paintSeg();
-    const pick = h("button", { class: "btn ghost", onclick: () => file.click() }, "Choose photo");
+    const pick = h("button", { class: "btn ghost", onclick: () => file.click() }, "Choose photos");
+    const paintStrip = () => {
+      strip.replaceChildren(...items.map((it, i) => h("div", { class: "pthumb" }, h("img", { src: it.url, alt: "Photo " + (i + 1) }),
+        h("button", { class: "pthumb-x", "aria-label": "Remove photo", onclick: () => { URL.revokeObjectURL(it.url); items.splice(i, 1); paintStrip(); } }, "×"))));
+      pick.textContent = !items.length ? "Choose photos" : items.length < 5 ? `Add more photos (${items.length}/5)` : "5 of 5 photos added";
+      pick.disabled = items.length >= 5;
+    };
     file.onchange = async () => {
-      const f = file.files[0]; file.value = ""; if (!f) return;
-      if (!f.type.startsWith("image/")) { err.textContent = "Photos only."; return; }
-      try {
-        blob = await shrink(f, 1200);
-        const bm = await createImageBitmap(blob); dims = [bm.width, bm.height];
-        prev.replaceChildren(h("img", { src: URL.createObjectURL(blob), alt: "Preview" }));
-        pick.textContent = "Change photo"; err.textContent = "";
-      } catch { err.textContent = "That image can't be opened."; }
+      const fs = [...file.files].slice(0, 5 - items.length); file.value = "";
+      err.textContent = "";
+      for (const f of fs) {
+        if (!f.type.startsWith("image/")) continue;
+        try { const blob = await shrink(f, 1200), bm = await createImageBitmap(blob); items.push({ blob, w: bm.width, h: bm.height, url: URL.createObjectURL(blob) }); }
+        catch { err.textContent = "One of those images can't be opened."; }
+      }
+      paintStrip();
     };
     const post = h("button", { class: "btn pillw" }, "Post");
+    const put = (path, it) => fetch(path, { method: "POST", headers: { "x-bat": "1", "content-type": "image/jpeg" }, body: it.blob });
     post.onclick = async () => {
-      if (!blob) { err.textContent = "Choose a photo first."; return; }
+      if (!items.length) { err.textContent = "Choose a photo first."; return; }
       post.disabled = true; err.textContent = "";
       try {
-        const q = `cap=${encodeURIComponent(cap.value.trim())}&life=${life}&w=${dims[0]}&h=${dims[1]}`;
-        const r = await fetch("/api/feed?" + q, { method: "POST", headers: { "x-bat": "1", "content-type": "image/jpeg" }, body: blob });
+        const q = `cap=${encodeURIComponent(cap.value.trim())}&life=${life}&w=${items[0].w}&h=${items[0].h}`;
+        const r = await put("/api/feed?" + q, items[0]);
         const d = await r.json().catch(() => ({}));
         if (!r.ok) throw new Error(d.error || "Upload failed.");
+        let failed = 0;
+        for (let i = 1; i < items.length; i++) {
+          post.textContent = `Uploading ${i + 1} of ${items.length}…`;
+          const r2 = await put(`/api/feed/${d.id}/image?w=${items[i].w}&h=${items[i].h}`, items[i]).catch(() => null);
+          if (!r2 || !r2.ok) failed += 1;
+        }
+        if (failed) alert(`${failed} photo${failed === 1 ? "" : "s"} could not be uploaded. The rest of your post is live.`);
         location.hash = "#/feed";
-      } catch (e) { err.textContent = e.message; post.disabled = false; }
+      } catch (e) { err.textContent = e.message; post.disabled = false; post.textContent = "Post"; }
     };
     view(bar(back("#/feed"), h("b", {}, "New post"), h("span")), main(feedOff
       ? h("p", { class: "empty" }, "The feed is turned off right now.")
-      : h("div", { class: "pad" }, prev, pick, file, cap, h("span", { class: "cap" }, "How long should it stay?"), seg, err, post)));
+      : h("div", { class: "pad" }, strip, pick, file, cap, h("span", { class: "cap" }, "How long should it stay?"), seg, err, post)));
   }
 
   return { feedView, postView, newPostView, postCard };

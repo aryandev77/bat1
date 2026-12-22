@@ -88,6 +88,7 @@ const ICON = {
   more: '<circle cx="5" cy="12" r="1.5"/><circle cx="12" cy="12" r="1.5"/><circle cx="19" cy="12" r="1.5"/>',
   users: '<circle cx="9" cy="8" r="3.5"/><path d="M2 20c.8-3.5 3.5-5 7-5s6.2 1.5 7 5M16 5a3.5 3.5 0 010 7M18 15c2 .6 3.4 2 4 5"/>',
   ticket: '<path d="M3 9V6h18v3a3 3 0 000 6v3H3v-3a3 3 0 000-6zM13 6v12"/>',
+  layers: '<path d="M12 3l9 5-9 5-9-5z"/><path d="M3 13l9 5 9-5"/>',
 };
 const icon = (n) => {
   const s = document.createElementNS("http://www.w3.org/2000/svg", "svg");
@@ -115,7 +116,7 @@ const main = (...kids) => h("main", { class: "body" }, ...kids);
 const back = (href) => h("a", { class: "ibtn", href, "aria-label": "Back" }, icon("back"));
 const nav = (on) => h("nav", { class: "nav" }, ...[["chat", "Chats", "#/"], ["search", "Search", "#/search"], ["image", "Feed", "#/feed"], ["note", "Notes", "#/notes"], ["gear", "Settings", "#/settings"]]
   .filter((t) => t[2] !== "#/feed" || cfg.features.feed !== false)
-  .map(([i, t, href]) => h("a", { href, class: on === href ? "on" : "" }, icon(i), h("span", {}, t))));
+  .map(([i, t, href]) => h("a", { href, class: on === href ? "on" : "", "aria-label": t }, icon(i), h("span", {}, t))));
 const field = (ic, ph, type = "text", ac = "off") => {
   const i = h("input", { placeholder: ph, "aria-label": ph, type, autocomplete: ac, autocapitalize: "none", spellcheck: "false" });
   const w = h("div", { class: "field" }, icon(ic), i);
@@ -451,6 +452,12 @@ function linkify(text) {
   out.push(text.slice(last));
   return out.filter((x) => x !== "");
 }
+async function shrinkCover(f) {
+  const b = await createImageBitmap(f), W = 1200, H = 750, k = Math.max(W / b.width, H / b.height), sw = W / k, sh = H / k;
+  const c = document.createElement("canvas"); c.width = W; c.height = H;
+  c.getContext("2d").drawImage(b, (b.width - sw) / 2, (b.height - sh) / 2, sw, sh, 0, 0, W, H);
+  return new Promise((r) => c.toBlob(r, "image/jpeg", 0.8));
+}
 async function shrinkSquare(f, px = 320) {
   const b = await createImageBitmap(f), s = Math.min(b.width, b.height);
   const c = document.createElement("canvas"); c.width = c.height = px;
@@ -465,16 +472,35 @@ const socials = (links = {}) => {
 };
 async function profileView(id) {
   const u = await api("user/" + id), own = u.id === me.id;
-  const btn = h("button", { class: "pbtn", onclick: own ? () => { location.hash = "#/edit"; } : async () => {
-    const { cid } = await api("chats", "POST", { userId: u.id }); location.hash = "#/c/" + cid;
+  const grid = h("div", { class: "pf-grid" });
+  const av = pic(u, "pf-av"); av.onclick = () => lightbox(u);
+  const main1 = h("button", { class: "pbtn", onclick: own ? () => { location.hash = "#/edit"; } : async () => {
+    try { const { cid } = await api("chats", "POST", { userId: u.id }); location.hash = "#/c/" + cid; } catch (e) { alert(e.message); }
   } }, own ? "Edit profile" : "Message");
-  view(bar(back(own ? "#/settings" : "#/search"), h("b", {}, "Profile"), h("span")),
-    main(h("div", { class: "pwrap" }, h("div", { class: "pcard" }, h("div", { class: "pcover" }, logo()),
-      h("div", { class: "pmain" }, h("div", { class: "prow" }, tapPic(u), h("div", { class: "pact" }, own ? h("button", { class: "pqr", "aria-label": "My code", onclick: () => { location.hash = "#/code"; } }, icon("qr")) : null, btn)),
-        h("h2", { class: "pname", "data-u": "" }, u.name), h("p", { class: "phandle", "data-u": "" }, "@" + u.username),
-        u.bio ? h("p", { class: "pbio", "data-u": "" }, u.bio) : null, socials(u.links),
-        h("div", { class: "pstats" }, h("b", {}, "Joined"), h("span", {}, new Date(u.at).toLocaleDateString([], { month: "short", year: "numeric" }))))))),
+  const side = own
+    ? h("button", { class: "pf-ic", "aria-label": "My code", onclick: () => { location.hash = "#/code"; } }, icon("qr"))
+    : h("button", { class: "pf-ic", "aria-label": "Copy profile link", onclick: async () => {
+      try { await navigator.clipboard.writeText(`${location.origin}/#/u/${u.id}`); side.classList.add("ok"); } catch { /* clipboard blocked */ }
+    } }, icon("share"));
+  const cover = h("div", { class: "pf-cover" }, h("a", { class: "pf-back", href: own ? "#/settings" : "#/search", "aria-label": "Back" }, icon("back")));
+  if (u.cv) cover.style.backgroundImage = `url(/api/cover/${u.id}?v=${u.cv})`;
+  view(main(h("div", { class: "pf" },
+    cover,
+    h("div", { class: "pf-main" },
+      h("div", { class: "pf-row" }, av, h("div", { class: "pf-act" }, side, main1)),
+      h("h2", { class: "pf-name", "data-u": "" }, u.name), h("p", { class: "pf-handle", "data-u": "" }, "@" + u.username),
+      h("p", { class: "pf-joined" }, "Joined " + new Date(u.at).toLocaleDateString([], { month: "short", year: "numeric" })),
+      u.bio ? h("p", { class: "pf-bio", "data-u": "" }, u.bio) : null, socials(u.links)),
+    h("div", { class: "pf-tabs" }, h("span", { class: "on" }, "Posts")), grid)),
     nav(own ? "#/settings" : "#/search"));
+  if (cfg.features.feed === false) return;
+  try {
+    const d = await api("feed?by=" + u.id);
+    grid.replaceChildren(...(d.posts.length
+      ? d.posts.map((p) => h("a", { class: "pf-cell", href: "#/post/" + p.id }, h("img", { src: `/api/pmedia/${p.id}`, alt: p.cap || "Post", loading: "lazy" }), p.n > 1 ? h("i", { class: "pf-stack" }, icon("layers")) : null))
+      : [h("p", { class: "empty" }, own ? "You haven't posted yet." : "No posts yet.")]));
+    if (!d.posts.length) grid.className = "";
+  } catch { /* feed unavailable: leave the grid empty */ }
 }
 
 async function editView() {
@@ -497,8 +523,23 @@ async function editView() {
   const next = (m.unameAt || 0) + 17 * 864e5, locked = next > Date.now();
   un.i.disabled = locked;
   const act = (fn, ok) => async () => { try { await fn(); say(ok); } catch (e) { say(e.message); } };
+  const cvBox = h("div", { class: "editcover" });
+  const paintCv = () => { cvBox.classList.toggle("has", !!m.cv); cvBox.style.backgroundImage = m.cv ? `url(/api/cover/${m.id}?v=${m.cv})` : ""; };
+  paintCv();
+  const cfile = h("input", { type: "file", accept: "image/*", hidden: "" });
+  cfile.onchange = async () => {
+    const f = cfile.files[0]; cfile.value = ""; if (!f) return;
+    try {
+      const r = await fetch("/api/cover", { method: "POST", headers: { "x-bat": "1", "content-type": "image/jpeg" }, body: await shrinkCover(f) });
+      const d = await r.json().catch(() => ({}));
+      if (!r.ok) throw new Error(d.error || "Upload failed.");
+      m.cv = d.cv; paintCv(); say("Cover photo updated.");
+    } catch (e) { say(e.message); }
+  };
   const ln = [["instagram", "Instagram"], ["github", "GitHub"], ["x", "X (Twitter)"], ["youtube", "YouTube"], ["linkedin", "LinkedIn"]].map(([k, l]) => { const f = field(k, l); f.i.value = (m.links || {})[k] || ""; f.i.maxLength = 120; return [k, f]; });
   view(bar(back("#/settings"), h("b", {}, "Edit profile"), h("span")), main(h("div", { class: "auth" },
+    cvBox, h("button", { class: "btn ghost", onclick: () => cfile.click() }, "Change cover photo"), cfile,
+    m.cv ? h("p", { class: "mid-link" }, h("button", { class: "link", onclick: act(async () => { await api("cover/remove", "POST", {}); m.cv = 0; paintCv(); }, "Cover photo removed.") }, "Remove cover photo")) : null,
     holder, h("button", { class: "btn ghost", onclick: () => file.click() }, "Change photo"), file,
     m.av ? h("p", { class: "mid-link" }, h("button", { class: "link", onclick: act(async () => { await api("avatar/remove", "POST", {}); m.av = 0; paint(); }, "Photo removed.") }, "Remove photo")) : null,
     msg, nm.w, bio.w,
@@ -715,8 +756,10 @@ const groupLabel = (t) => h("div", { class: "sgroup" }, t);
 async function settingsView() {
   const m = await api("me");
   const theme = { default: "Default", dark: "Dark", light: "Light" }[localStorage.getItem("bat.theme") || "default"];
+  const prof = h("a", { class: "profile", href: "#/u/" + m.id }, pic(m, "xl"), h("h2", { "data-u": "" }, m.name), h("span", { class: "hand", "data-u": "" }, "@" + m.username));
+  if (m.cv) prof.style.setProperty("--cv", `url(/api/cover/${m.id}?v=${m.cv})`);
   view(bar(h("b", {}, "Settings")), main(
-    h("a", { class: "profile", href: "#/u/" + m.id }, pic(m, "xl"), h("h2", { "data-u": "" }, m.name), h("span", { class: "hand", "data-u": "" }, "@" + m.username)),
+    prof,
     groupLabel("Account"),
     menuItem("user", "Edit profile", "Photo, name, ID, bio", "#/edit"),
     menuItem("user", "Account", "Password, recovery code", "#/account"),
